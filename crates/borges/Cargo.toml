@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 borges-macros = { path = "../borges-macros", optional = true }
+thiserror = "2"
 
 [features]
 default = ["macros"]

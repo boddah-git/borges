@@ -4,4 +4,6 @@
 #[cfg(test)]
 extern crate self as borges;
 
+pub mod error;
+pub mod interface;
 pub mod model;
