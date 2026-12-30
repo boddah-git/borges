@@ -4,3 +4,12 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
+borges-macros = { path = "../borges-macros", optional = true }
+
+[features]
+default = ["macros"]
+macros = ["dep:borges-macros"]
+
+[[test]]
+name = "derive"
+required-features = ["macros"]
