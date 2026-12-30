@@ -5,10 +5,16 @@
 
 mod event;
 mod id;
+mod limits;
+mod record;
+mod request;
 mod time;
 
 #[cfg(feature = "macros")]
-pub use borges_macros::Event;
-pub use event::{Event, EventRecord};
-pub use id::{EventId, ReactorId, TimerId};
+pub use borges_macros::{Event, Request};
+pub use event::Event;
+pub use id::{ReactorId, RecordId, TimerId};
+pub use limits::{ChainLimits, Limit};
+pub use record::Record;
+pub use request::Request;
 pub use time::{Priority, Time};

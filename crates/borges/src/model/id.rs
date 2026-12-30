@@ -1,6 +1,6 @@
 /// Identifies one emitted event. Later events have greater ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EventId(pub(crate) u64);
+pub struct RecordId(pub(crate) u64);
 
 /// Identifies a registered reactor. Ids grow in registration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

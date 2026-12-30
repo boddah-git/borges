@@ -1,13 +1,15 @@
-use super::Reactors;
+use super::Resolvers;
 use crate::{error::DispatchError, model::Time};
 
-/// Delivers queued events to reactors, first in, first out.
-pub trait Dispatcher: Reactors {
-    /// Runs until the queue is empty, including events emitted on the way.
+/// Delivers queued events to reactors and requests to resolvers, first in,
+/// first out.
+pub trait Dispatcher: Resolvers {
+    /// Runs until the queue is empty, including what is queued on the way.
     ///
     /// # Errors
     ///
-    /// `ChainLimit` if a chain of reactions grows too long.
+    /// `ChainLimit` if a chain grows past its limits, or `Unresolved` if a
+    /// request has no resolver.
     fn dispatch(&mut self, context: &mut Self::Context) -> Result<(), DispatchError>;
 
     /// Moves the clock to `time`, dispatching scheduled events as they come

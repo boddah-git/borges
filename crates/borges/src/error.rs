@@ -1,11 +1,19 @@
 use thiserror::Error;
 
-use crate::model::EventId;
+use crate::model::{Limit, RecordId};
 
 #[derive(Debug, Error)]
 pub enum DispatchError {
-    #[error("the chain started by event {root:?} exceeded its limit")]
-    ChainLimit { root: EventId },
+    #[error("the chain started by {root:?} exceeded its {limit:?} limit")]
+    ChainLimit { root: RecordId, limit: Limit },
+    #[error("nothing resolves the request {request}")]
+    Unresolved { request: &'static str },
+}
+
+#[derive(Debug, Error)]
+pub enum RegisterError {
+    #[error("the request {request} already has a resolver")]
+    AlreadyResolved { request: &'static str },
 }
 
 #[derive(Debug, Error)]
