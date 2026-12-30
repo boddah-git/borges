@@ -4,7 +4,8 @@ use crate::{error::RegisterError, model::Request};
 /// Registers the functions that carry out requests. Only they can change the
 /// context.
 pub trait Resolvers: Reactors {
-    /// Makes `resolver` the one that carries out requests of type `R`.
+    /// Makes `resolver` the one that carries out requests of type `R`, once
+    /// they pass validation.
     ///
     /// # Errors
     ///

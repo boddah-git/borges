@@ -9,6 +9,7 @@ mod limits;
 mod record;
 mod request;
 mod time;
+mod verdict;
 
 #[cfg(feature = "macros")]
 pub use borges_macros::{Event, Request};
@@ -18,3 +19,4 @@ pub use limits::{ChainLimits, Limit};
 pub use record::Record;
 pub use request::Request;
 pub use time::{Priority, Time};
+pub use verdict::{IntoVerdict, Rejected, Rejection, Validated};

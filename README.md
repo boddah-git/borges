@@ -15,7 +15,7 @@ It is not a physics engine or a game loop. Continuous simulation stays in your g
 **Concept** | **Meaning**
 ----------- | -----------
 **Event**   | A fact that already happened, such as VitalConsumed. It can't be refused.
-**Request** | Something asked for but not done yet, such as CastSpell. One resolver carries it out. It will be counterable.
+**Request** | Something asked for but not done yet, such as CastSpell. One resolver carries it out. Validators can refuse it first.
 **Reactor** | A listener that runs in step with the simulation. It reads game state, and can emit events and make requests.
 **Observer**| A read-only listener for UI, audio or logs. It reads at its own pace, possibly on another thread.
 **Clock**   | Game time, advanced only by your code.

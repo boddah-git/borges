@@ -1,9 +1,9 @@
-use super::Resolvers;
+use super::{Resolvers, Validators};
 use crate::{error::DispatchError, model::Time};
 
 /// Delivers queued events to reactors and requests to resolvers, first in,
 /// first out.
-pub trait Dispatcher: Resolvers {
+pub trait Dispatcher: Resolvers + Validators {
     /// Runs until the queue is empty, including what is queued on the way.
     ///
     /// # Errors
