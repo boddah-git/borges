@@ -4,7 +4,7 @@ use crate::model::{Event, Time, TimerId};
 pub trait Scheduler {
     fn now(&self) -> Time;
 
-    /// Schedules an event. A time that isn't in the future is due on the next
+    /// Schedules an event, which starts a new chain when it fires. A time that isn't in the future is due on the next
     /// advance. Events due at the same time keep their scheduling order.
     fn schedule_at<E: Event>(&mut self, at: Time, event: E) -> TimerId;
 

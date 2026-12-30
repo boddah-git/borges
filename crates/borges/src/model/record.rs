@@ -40,6 +40,11 @@ impl Record {
         }
     }
 
+    /// The payload itself, shared, if it is a `T`.
+    pub(crate) fn shared<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        Arc::clone(&self.payload).downcast().ok()
+    }
+
     pub fn id(&self) -> RecordId {
         self.id
     }

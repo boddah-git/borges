@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 borges-macros = { path = "../borges-macros", optional = true }
+rustc-hash = "2"
 thiserror = "2"
 
 [features]
@@ -13,4 +14,16 @@ macros = ["dep:borges-macros"]
 
 [[test]]
 name = "derive"
+required-features = ["macros"]
+
+[[test]]
+name = "clock"
+required-features = ["macros"]
+
+[[test]]
+name = "counterspell"
+required-features = ["macros"]
+
+[[test]]
+name = "dispatch"
 required-features = ["macros"]
