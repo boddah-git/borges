@@ -1,0 +1,11 @@
+[package]
+name = "borges-ffi"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+borges = { path = "../borges" }
+rmp-serde = "1"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

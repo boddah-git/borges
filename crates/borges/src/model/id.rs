@@ -10,3 +10,11 @@ pub struct ReactorId(pub(crate) u64);
 /// scheduling order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TimerId(pub(crate) u64);
+
+impl RecordId {
+    /// The number behind the id, to pass to other languages.
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}

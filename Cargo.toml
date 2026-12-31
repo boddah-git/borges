@@ -4,5 +4,6 @@ members = [
     "crates/borges",
     "crates/borges-macros",
     "crates/borges-examples",
+    "crates/borges-ffi",
 ]
 
