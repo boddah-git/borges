@@ -1,4 +1,5 @@
 use super::{Emitter, Requester, Scheduler};
+use crate::error::RegisterError;
 use crate::model::{Event, Priority, ReactorId};
 
 /// Registers the listeners that run in step with the simulation.
@@ -11,7 +12,11 @@ pub trait Reactors {
 
     /// Runs `reactor` for every event of type `E`. Lower priorities run first,
     /// and equal priorities run in registration order.
-    fn react<E, F>(&mut self, priority: Priority, reactor: F) -> ReactorId
+    ///
+    /// # Errors
+    ///
+    /// `NameTaken` if another type already has this name.
+    fn react<E, F>(&mut self, priority: Priority, reactor: F) -> Result<ReactorId, RegisterError>
     where
         E: Event,
         F: FnMut(&E, &Self::Context, &mut Self::Outbox) + 'static;

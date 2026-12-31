@@ -10,7 +10,8 @@ pub trait Listener<C>: Sized {
     ///
     /// # Errors
     ///
-    /// `AlreadyResolved` if a request it resolves already has a resolver.
+    /// `AlreadyResolved` if a request it resolves already has a resolver, or
+    /// `NameTaken` if one of its types shares a name with another.
     fn register(self, bus: &mut Bus<C>) -> Result<Rc<RefCell<Self>>, RegisterError>;
 }
 

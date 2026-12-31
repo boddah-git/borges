@@ -9,6 +9,12 @@ use std::any::Any;
 /// use borges::model::Request;
 ///
 /// struct OpenDoor;
-/// impl Request for OpenDoor {}
+/// impl Request for OpenDoor {
+///     const NAME: &'static str = "OpenDoor";
+/// }
 /// ```
-pub trait Request: Any + Send + Sync {}
+pub trait Request: Any + Send + Sync {
+    /// The stable name. The derive uses the type's name, unless told otherwise
+    /// with `#[request(name = "...")]`.
+    const NAME: &'static str;
+}

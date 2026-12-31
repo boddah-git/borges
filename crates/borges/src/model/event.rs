@@ -9,6 +9,15 @@ use std::any::Any;
 /// use borges::model::Event;
 ///
 /// struct DoorOpened;
-/// impl Event for DoorOpened {}
+/// impl Event for DoorOpened {
+///     const NAME: &'static str = "DoorOpened";
+/// }
 /// ```
-pub trait Event: Any + Send + Sync {}
+pub trait Event: Any + Send + Sync {
+    /// The stable name. The derive uses the type's name, unless told otherwise
+    /// with `#[event(name = "...")]`.
+    const NAME: &'static str;
+
+    /// The request this event is about. Only verdicts have one.
+    const OF: Option<&'static str> = None;
+}

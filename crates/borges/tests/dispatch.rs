@@ -26,7 +26,8 @@ fn reactors_run_by_priority_then_registration() {
     for (priority, name) in [(1, "late"), (0, "first"), (0, "second")] {
         bus.react(Priority(priority), move |_: &Ping, _, out| {
             out.request(Write(name.into()));
-        });
+        })
+        .unwrap();
     }
 
     bus.emit(Ping);
@@ -45,12 +46,14 @@ fn a_refused_request_is_not_resolved_and_says_why() {
         } else {
             Err("too expensive")
         }
-    });
+    })
+    .unwrap();
     bus.resolve(|_: &Spend, log, _| log.push("resolved".into()))
         .unwrap();
     bus.react(Priority(0), |no: &Rejected<Spend>, _, out| {
         out.request(Write(no.rejection.reason.clone().unwrap_or_default()));
-    });
+    })
+    .unwrap();
 
     bus.request(Spend(5));
     bus.dispatch(&mut log).unwrap();
@@ -92,9 +95,11 @@ fn both_chain_limits_stop_a_loop_and_leave_the_bus_usable() {
         ),
     ] {
         let mut bus = Bus::<()>::with_limits(limits);
-        let looping = bus.react(Priority(0), |_: &Ping, _, out| {
-            out.emit(Ping);
-        });
+        let looping = bus
+            .react(Priority(0), |_: &Ping, _, out| {
+                out.emit(Ping);
+            })
+            .unwrap();
 
         bus.emit(Ping);
         let error = bus.dispatch(&mut ()).unwrap_err();

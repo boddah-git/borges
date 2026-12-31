@@ -9,8 +9,8 @@ use crate::{
         Dispatcher, Emitter, Observable, Reactors, Requester, Resolvers, Scheduler, Validators,
     },
     model::{
-        ChainLimits, Event, IntoVerdict, Limit, Priority, ReactorId, Record, RecordId, Rejected,
-        Rejection, Request, Time, TimerId, Validated,
+        ChainLimits, Event, IntoVerdict, Limit, Priority, ReactorId, Record, RecordId, RecordName,
+        Rejected, Rejection, Request, Time, TimerId, Validated,
     },
 };
 
@@ -18,8 +18,8 @@ type Reaction<C> = Box<dyn FnMut(&Record, &C, &mut Outbox<C>)>;
 type Check<C> = Box<dyn FnMut(&Record, &C) -> Result<(), Rejection>>;
 type Resolution<C> = Box<dyn FnMut(&Record, &mut C, &mut Outbox<C>)>;
 
-/// Listeners of one kind, by payload type, each list kept in running order.
-type Listeners<F> = FxHashMap<TypeId, Vec<((Priority, ReactorId), F)>>;
+/// Listeners of one kind, by record name, each list kept in running order.
+type Listeners<F> = FxHashMap<RecordName, Vec<((Priority, ReactorId), F)>>;
 
 /// How many records observers can fall behind by, unless changed.
 const HISTORY_CAPACITY: usize = 4096;
@@ -29,7 +29,9 @@ pub struct Bus<C> {
     outbox: Outbox<C>,
     reactors: Listeners<Reaction<C>>,
     validators: Listeners<Check<C>>,
-    resolvers: FxHashMap<TypeId, Resolution<C>>,
+    /// The type each name belongs to. The first to use a name keeps it.
+    names: FxHashMap<RecordName, TypeId>,
+    resolvers: FxHashMap<RecordName, Resolution<C>>,
     limits: ChainLimits,
     history: History,
     /// Records delivered so far in each unfinished chain.
@@ -53,6 +55,7 @@ impl<C: 'static> Bus<C> {
             outbox: Outbox::new(),
             reactors: FxHashMap::default(),
             validators: FxHashMap::default(),
+            names: FxHashMap::default(),
             resolvers: FxHashMap::default(),
             limits,
             history: History::new(HISTORY_CAPACITY),
@@ -68,12 +71,12 @@ impl<C: 'static> Bus<C> {
         self
     }
 
-    pub(super) fn deliver_event<E: Event>(
+    pub(super) fn deliver_event(
         &mut self,
         record: &Record,
         context: &mut C,
     ) -> Result<(), DispatchError> {
-        if let Some(reactors) = self.reactors.get_mut(&TypeId::of::<E>()) {
+        if let Some(reactors) = self.reactors.get_mut(&record.name()) {
             for (_, react) in reactors {
                 react(record, context, &mut self.outbox);
             }
@@ -86,7 +89,7 @@ impl<C: 'static> Bus<C> {
         record: &Record,
         context: &mut C,
     ) -> Result<(), DispatchError> {
-        let kind = TypeId::of::<R>();
+        let kind = record.name();
         let (Some(resolve), Some(request)) = (self.resolvers.get_mut(&kind), record.shared::<R>())
         else {
             return Err(DispatchError::Unresolved {
@@ -119,6 +122,20 @@ impl<C: 'static> Bus<C> {
             }
         }
         Ok(())
+    }
+
+    /// Gives `name` to the type, unless a different one has it.
+    fn claim(&mut self, name: RecordName, kind: TypeId) -> bool {
+        *self.names.entry(name).or_insert(kind) == kind
+    }
+
+    /// As [`Bus::claim`], for a listener being registered.
+    fn claim_for<T: 'static>(&mut self, name: RecordName) -> Result<(), RegisterError> {
+        if self.claim(name, TypeId::of::<T>()) {
+            Ok(())
+        } else {
+            Err(RegisterError::NameTaken { name })
+        }
     }
 
     /// Counts a record against its chain. A chain over its limits is dropped.
@@ -190,20 +207,26 @@ impl<C: 'static> Reactors for Bus<C> {
     type Context = C;
     type Outbox = Outbox<C>;
 
-    fn react<E, F>(&mut self, priority: Priority, mut reactor: F) -> ReactorId
+    fn react<E, F>(
+        &mut self,
+        priority: Priority,
+        mut reactor: F,
+    ) -> Result<ReactorId, RegisterError>
     where
         E: Event,
         F: FnMut(&E, &C, &mut Outbox<C>) + 'static,
     {
+        let name = RecordName::event::<E>();
+        self.claim_for::<E>(name)?;
         let id = self.next_reactor_id();
         let react: Reaction<C> = Box::new(move |record, context, outbox| {
             if let Some(event) = record.downcast_ref::<E>() {
                 reactor(event, context, outbox);
             }
         });
-        let list = self.reactors.entry(TypeId::of::<E>()).or_default();
+        let list = self.reactors.entry(name).or_default();
         Self::insert(list, (priority, id), react);
-        id
+        Ok(id)
     }
 
     fn remove(&mut self, reactor: ReactorId) -> bool {
@@ -212,21 +235,27 @@ impl<C: 'static> Reactors for Bus<C> {
 }
 
 impl<C: 'static> Validators for Bus<C> {
-    fn validate<R, V, F>(&mut self, priority: Priority, mut validator: F) -> ReactorId
+    fn validate<R, V, F>(
+        &mut self,
+        priority: Priority,
+        mut validator: F,
+    ) -> Result<ReactorId, RegisterError>
     where
         R: Request,
         V: IntoVerdict,
         F: FnMut(&R, &C) -> V + 'static,
     {
+        let name = RecordName::request::<R>();
+        self.claim_for::<R>(name)?;
         let id = self.next_reactor_id();
         let check: Check<C> = Box::new(move |record, context| {
             record
                 .downcast_ref::<R>()
                 .map_or(Ok(()), |request| validator(request, context).into_verdict())
         });
-        let list = self.validators.entry(TypeId::of::<R>()).or_default();
+        let list = self.validators.entry(name).or_default();
         Self::insert(list, (priority, id), check);
-        id
+        Ok(id)
     }
 }
 
@@ -236,7 +265,8 @@ impl<C: 'static> Resolvers for Bus<C> {
         R: Request,
         F: FnMut(&R, &mut C, &mut Outbox<C>) + 'static,
     {
-        let kind = TypeId::of::<R>();
+        let kind = RecordName::request::<R>();
+        self.claim_for::<R>(kind)?;
         if self.resolvers.contains_key(&kind) {
             return Err(RegisterError::AlreadyResolved {
                 request: std::any::type_name::<R>(),
@@ -254,7 +284,8 @@ impl<C: 'static> Resolvers for Bus<C> {
     }
 
     fn remove_resolver<R: Request>(&mut self) -> bool {
-        self.resolvers.remove(&TypeId::of::<R>()).is_some()
+        let name = RecordName::request::<R>();
+        self.names.get(&name) == Some(&TypeId::of::<R>()) && self.resolvers.remove(&name).is_some()
     }
 }
 
@@ -270,6 +301,10 @@ impl<C: 'static> Dispatcher for Bus<C> {
     fn dispatch(&mut self, context: &mut C) -> Result<(), DispatchError> {
         while let Some(pending) = self.outbox.queue.pop_front() {
             self.check_limits(&pending.record)?;
+            let name = pending.record.name();
+            if !self.claim(name, pending.record.payload_type()) {
+                return Err(DispatchError::NameTaken { name });
+            }
             self.history.push(&pending.record);
             self.outbox.current = Some(pending.record.clone());
             let result = (pending.deliver)(self, &pending.record, context);

@@ -1,9 +1,11 @@
 use thiserror::Error;
 
-use crate::model::{Limit, RecordId};
+use crate::model::{Limit, RecordId, RecordName};
 
 #[derive(Debug, Error)]
 pub enum DispatchError {
+    #[error("two types are both named {name}")]
+    NameTaken { name: RecordName },
     #[error("the chain started by {root:?} exceeded its {limit:?} limit")]
     ChainLimit { root: RecordId, limit: Limit },
     #[error("nothing resolves the request {request}")]
@@ -12,6 +14,8 @@ pub enum DispatchError {
 
 #[derive(Debug, Error)]
 pub enum RegisterError {
+    #[error("another type is already named {name}")]
+    NameTaken { name: RecordName },
     #[error("the request {request} already has a resolver")]
     AlreadyResolved { request: &'static str },
 }

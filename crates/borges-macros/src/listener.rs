@@ -75,7 +75,7 @@ fn registration(marker: &Attribute, method: &ImplItemFn, payload: &Type) -> Resu
                 bus,
                 #priority,
                 move |payload: &#payload, context, out| { let _ = (context, &out); #call; },
-            );
+            )?;
         }
     } else if marker.path().is_ident("validates") {
         let call = match takes {
@@ -88,7 +88,7 @@ fn registration(marker: &Attribute, method: &ImplItemFn, payload: &Type) -> Resu
                 bus,
                 #priority,
                 move |payload: &#payload, context| { let _ = context; #call },
-            );
+            )?;
         }
     } else {
         if takes != 3 {

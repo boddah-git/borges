@@ -25,8 +25,10 @@ fn one_charge_counters_only_the_first_of_two_casts() {
         } else {
             out.request(CastSpell);
         }
-    });
-    bus.validate(Priority(0), |_: &Counterspell, state| state.charges > 0);
+    })
+    .unwrap();
+    bus.validate(Priority(0), |_: &Counterspell, state| state.charges > 0)
+        .unwrap();
     bus.resolve(|_: &Counterspell, state, _| {
         state.charges -= 1;
         state.log.push("countered");

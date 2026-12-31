@@ -7,7 +7,7 @@ use super::Bus;
 use crate::{
     error::DispatchError,
     interface::{Emitter, Requester, Scheduler},
-    model::{Event, Record, RecordId, Request, Time, TimerId},
+    model::{Event, Record, RecordId, RecordName, Request, Time, TimerId},
 };
 
 /// Delivers one queued record. It remembers the record's type.
@@ -50,14 +50,15 @@ impl<C: 'static> Outbox<C> {
 
     pub(super) fn push<T: Any + Send + Sync>(
         &mut self,
+        name: RecordName,
         payload: T,
         deliver: Deliver<C>,
     ) -> RecordId {
         let id = RecordId(self.next_record);
         self.next_record += 1;
         let record = match &self.current {
-            Some(cause) => cause.child(id, self.now, payload),
-            None => Record::new_root(id, self.now, payload),
+            Some(cause) => cause.child(id, name, self.now, payload),
+            None => Record::new_root(id, name, self.now, payload),
         };
         self.queue.push_back(Pending { record, deliver });
         id
@@ -66,13 +67,17 @@ impl<C: 'static> Outbox<C> {
 
 impl<C: 'static> Emitter for Outbox<C> {
     fn emit<E: Event>(&mut self, event: E) -> RecordId {
-        self.push(event, Bus::deliver_event::<E>)
+        self.push(RecordName::event::<E>(), event, Bus::deliver_event)
     }
 }
 
 impl<C: 'static> Requester for Outbox<C> {
     fn request<R: Request>(&mut self, request: R) -> RecordId {
-        self.push(request, Bus::deliver_request::<R>)
+        self.push(
+            RecordName::request::<R>(),
+            request,
+            Bus::deliver_request::<R>,
+        )
     }
 }
 

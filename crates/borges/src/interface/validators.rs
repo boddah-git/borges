@@ -1,4 +1,5 @@
 use super::Reactors;
+use crate::error::RegisterError;
 use crate::model::{IntoVerdict, Priority, ReactorId, Request};
 
 /// Registers the checks a request must pass before it is resolved.
@@ -10,7 +11,15 @@ pub trait Validators: Reactors {
     /// [`Rejected`](crate::model::Rejected), once per request.
     ///
     /// Remove a validator with [`Reactors::remove`].
-    fn validate<R, V, F>(&mut self, priority: Priority, validator: F) -> ReactorId
+    ///
+    /// # Errors
+    ///
+    /// `NameTaken` if another type already has this name.
+    fn validate<R, V, F>(
+        &mut self,
+        priority: Priority,
+        validator: F,
+    ) -> Result<ReactorId, RegisterError>
     where
         R: Request,
         V: IntoVerdict,

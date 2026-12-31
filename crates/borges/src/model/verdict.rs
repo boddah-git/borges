@@ -18,8 +18,14 @@ pub struct Rejected<R> {
     pub rejection: Rejection,
 }
 
-impl<R: Request> Event for Validated<R> {}
-impl<R: Request> Event for Rejected<R> {}
+impl<R: Request> Event for Validated<R> {
+    const NAME: &'static str = "Validated";
+    const OF: Option<&'static str> = Some(R::NAME);
+}
+impl<R: Request> Event for Rejected<R> {
+    const NAME: &'static str = "Rejected";
+    const OF: Option<&'static str> = Some(R::NAME);
+}
 
 /// Why a request was refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
