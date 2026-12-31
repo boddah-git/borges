@@ -2,10 +2,12 @@ use std::{any::TypeId, mem};
 
 use rustc_hash::FxHashMap;
 
-use super::Outbox;
+use super::{BusObserver, Outbox, history::History};
 use crate::{
     error::{DispatchError, RegisterError},
-    interface::{Dispatcher, Emitter, Reactors, Requester, Resolvers, Scheduler, Validators},
+    interface::{
+        Dispatcher, Emitter, Observable, Reactors, Requester, Resolvers, Scheduler, Validators,
+    },
     model::{
         ChainLimits, Event, IntoVerdict, Limit, Priority, ReactorId, Record, RecordId, Rejected,
         Rejection, Request, Time, TimerId, Validated,
@@ -19,6 +21,9 @@ type Resolution<C> = Box<dyn FnMut(&Record, &mut C, &mut Outbox<C>)>;
 /// Listeners of one kind, by payload type, each list kept in running order.
 type Listeners<F> = FxHashMap<TypeId, Vec<((Priority, ReactorId), F)>>;
 
+/// How many records observers can fall behind by, unless changed.
+const HISTORY_CAPACITY: usize = 4096;
+
 /// The single-threaded event bus. `C` is the game state.
 pub struct Bus<C> {
     outbox: Outbox<C>,
@@ -26,6 +31,7 @@ pub struct Bus<C> {
     validators: Listeners<Check<C>>,
     resolvers: FxHashMap<TypeId, Resolution<C>>,
     limits: ChainLimits,
+    history: History,
     /// Records delivered so far in each unfinished chain.
     chains: FxHashMap<RecordId, u32>,
     next_reactor: u64,
@@ -49,9 +55,17 @@ impl<C: 'static> Bus<C> {
             validators: FxHashMap::default(),
             resolvers: FxHashMap::default(),
             limits,
+            history: History::new(HISTORY_CAPACITY),
             chains: FxHashMap::default(),
             next_reactor: 0,
         }
+    }
+
+    /// Sets how many records are kept for observers that haven't read them.
+    #[must_use]
+    pub fn with_history_capacity(mut self, capacity: usize) -> Self {
+        self.history.set_capacity(capacity);
+        self
     }
 
     pub(super) fn deliver_event<E: Event>(
@@ -244,10 +258,19 @@ impl<C: 'static> Resolvers for Bus<C> {
     }
 }
 
+impl<C: 'static> Observable for Bus<C> {
+    type Observer = BusObserver;
+
+    fn observe(&self) -> BusObserver {
+        self.history.observer()
+    }
+}
+
 impl<C: 'static> Dispatcher for Bus<C> {
     fn dispatch(&mut self, context: &mut C) -> Result<(), DispatchError> {
         while let Some(pending) = self.outbox.queue.pop_front() {
             self.check_limits(&pending.record)?;
+            self.history.push(&pending.record);
             self.outbox.current = Some(pending.record.clone());
             let result = (pending.deliver)(self, &pending.record, context);
             self.outbox.current = None;

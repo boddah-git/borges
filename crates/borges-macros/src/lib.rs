@@ -1,8 +1,10 @@
 //! Macros for `borges`. Use them through its `macros` feature.
 
+mod listener;
+
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{DeriveInput, Path, parse_macro_input, parse_quote};
+use syn::{DeriveInput, ItemImpl, Path, Type, parse_macro_input, parse_quote};
 
 /// Implements `borges::model::Event`.
 ///
@@ -18,6 +20,24 @@ pub fn derive_event(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Request)]
 pub fn derive_request(input: TokenStream) -> TokenStream {
     implement(input, parse_quote!(::borges::model::Request))
+}
+
+/// Makes the marked methods of an `impl` block listen to a bus:
+/// `#[on(A, B)]`, `#[validates(R)]` and `#[resolves(R)]`.
+///
+/// Write `#[listener(State)]` if the methods use the game state. Plain
+/// `#[listener]` works with any game.
+#[proc_macro_attribute]
+pub fn listener(context: TokenStream, block: TokenStream) -> TokenStream {
+    let context = if context.is_empty() {
+        None
+    } else {
+        Some(parse_macro_input!(context as Type))
+    };
+    let block = parse_macro_input!(block as ItemImpl);
+    listener::expand(context, block)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 /// Implements a marker trait for the type in `input`.

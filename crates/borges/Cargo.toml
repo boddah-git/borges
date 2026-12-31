@@ -27,3 +27,11 @@ required-features = ["macros"]
 [[test]]
 name = "dispatch"
 required-features = ["macros"]
+
+[[test]]
+name = "observers"
+required-features = ["macros"]
+
+[[test]]
+name = "listener"
+required-features = ["macros"]
