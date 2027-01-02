@@ -18,3 +18,31 @@ impl RecordId {
         self.0
     }
 }
+
+impl ReactorId {
+    /// The number behind the id, to pass to other languages.
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// An id that came back from another language.
+    #[must_use]
+    pub fn from_raw(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+impl TimerId {
+    /// The number behind the id, to pass to other languages.
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// An id that came back from another language.
+    #[must_use]
+    pub fn from_raw(id: u64) -> Self {
+        Self(id)
+    }
+}

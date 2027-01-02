@@ -444,6 +444,10 @@ impl<C: 'static> Named for Bus<C> {
     fn request_named(&mut self, name: &str, bytes: &[u8]) -> RecordId {
         self.outbox.request_named(name, bytes)
     }
+
+    fn schedule_named_at(&mut self, at: Time, name: &str, bytes: &[u8]) -> TimerId {
+        self.outbox.schedule_named_at(at, name, bytes)
+    }
 }
 
 impl<C: 'static> NamedListeners for Bus<C> {

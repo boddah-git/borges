@@ -87,6 +87,19 @@ impl<C: 'static> Outbox<C> {
     }
 }
 
+impl<C: 'static> Outbox<C> {
+    fn schedule(&mut self, at: Time, fire: Fire<C>) -> TimerId {
+        let id = TimerId(self.next_timer);
+        self.next_timer += 1;
+        if at > self.now {
+            self.timers.insert((at, id), fire);
+        } else {
+            self.overdue.insert(id, fire);
+        }
+        id
+    }
+}
+
 impl<C: 'static> Emitter for Outbox<C> {
     fn emit<E: Event>(&mut self, event: E) -> RecordId {
         self.push(RecordName::event::<E>(), Payload::value(event), Kind::Event)
@@ -109,6 +122,16 @@ impl<C: 'static> Named for Outbox<C> {
         let kind = Kind::Request(None);
         self.push(RecordName::parse(name), Payload::bytes(bytes), kind)
     }
+
+    fn schedule_named_at(&mut self, at: Time, name: &str, bytes: &[u8]) -> TimerId {
+        let (name, payload) = (RecordName::parse(name), Payload::bytes(bytes));
+        self.schedule(
+            at,
+            Box::new(move |outbox| {
+                outbox.push(name, payload, Kind::Event);
+            }),
+        )
+    }
 }
 
 impl<C: 'static> Scheduler for Outbox<C> {
@@ -117,17 +140,12 @@ impl<C: 'static> Scheduler for Outbox<C> {
     }
 
     fn schedule_at<E: Event>(&mut self, at: Time, event: E) -> TimerId {
-        let id = TimerId(self.next_timer);
-        self.next_timer += 1;
-        let fire: Fire<C> = Box::new(move |outbox| {
-            outbox.emit(event);
-        });
-        if at > self.now {
-            self.timers.insert((at, id), fire);
-        } else {
-            self.overdue.insert(id, fire);
-        }
-        id
+        self.schedule(
+            at,
+            Box::new(move |outbox| {
+                outbox.emit(event);
+            }),
+        )
     }
 
     fn cancel(&mut self, timer: TimerId) -> bool {
