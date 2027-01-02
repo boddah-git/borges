@@ -1,30 +1,57 @@
 use std::{
-    any::Any,
     collections::{BTreeMap, VecDeque},
+    sync::Arc,
 };
 
-use super::Bus;
 use crate::{
-    error::DispatchError,
-    interface::{Emitter, Requester, Scheduler},
-    model::{Event, Record, RecordId, RecordName, Request, Time, TimerId},
+    interface::{Emitter, Named, Requester, Scheduler},
+    model::{
+        Event, Payload, Record, RecordId, RecordName, Rejected, Rejection, Request, Time, TimerId,
+        Validated, Value,
+    },
 };
 
-/// Delivers one queued record. It remembers the record's type.
-type Deliver<C> = fn(&mut Bus<C>, &Record, &mut C) -> Result<(), DispatchError>;
+/// Builds `Validated<R>`, or `Rejected<R>` when given a rejection.
+pub(super) type Verdict = fn(RecordId, &Record, Option<&Rejection>) -> Option<Value>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Event,
+    /// The builder is missing until a codec says what type the bytes are.
+    Request(Option<Verdict>),
+}
 
 /// Emits a scheduled event.
 type Fire<C> = Box<dyn FnOnce(&mut Outbox<C>)>;
 
-pub(super) struct Pending<C> {
+pub(super) struct Pending {
     pub(super) record: Record,
-    pub(super) deliver: Deliver<C>,
+    pub(super) kind: Kind,
+}
+
+pub(super) fn verdict<R: Request>(
+    request_id: RecordId,
+    record: &Record,
+    rejection: Option<&Rejection>,
+) -> Option<Value> {
+    let request = record.shared::<R>()?;
+    Some(match rejection {
+        None => Arc::new(Validated {
+            request_id,
+            request,
+        }),
+        Some(rejection) => Arc::new(Rejected {
+            request_id,
+            request,
+            rejection: rejection.clone(),
+        }),
+    })
 }
 
 /// The queue and the clock. Reactors and resolvers get it to say what happens
 /// next.
 pub struct Outbox<C> {
-    pub(super) queue: VecDeque<Pending<C>>,
+    pub(super) queue: VecDeque<Pending>,
     /// The record being delivered, which causes whatever is queued meanwhile.
     pub(super) current: Option<Record>,
     pub(super) now: Time,
@@ -48,36 +75,39 @@ impl<C: 'static> Outbox<C> {
         }
     }
 
-    pub(super) fn push<T: Any + Send + Sync>(
-        &mut self,
-        name: RecordName,
-        payload: T,
-        deliver: Deliver<C>,
-    ) -> RecordId {
+    pub(super) fn push(&mut self, name: RecordName, payload: Payload, kind: Kind) -> RecordId {
         let id = RecordId(self.next_record);
         self.next_record += 1;
         let record = match &self.current {
             Some(cause) => cause.child(id, name, self.now, payload),
             None => Record::new_root(id, name, self.now, payload),
         };
-        self.queue.push_back(Pending { record, deliver });
+        self.queue.push_back(Pending { record, kind });
         id
     }
 }
 
 impl<C: 'static> Emitter for Outbox<C> {
     fn emit<E: Event>(&mut self, event: E) -> RecordId {
-        self.push(RecordName::event::<E>(), event, Bus::deliver_event)
+        self.push(RecordName::event::<E>(), Payload::value(event), Kind::Event)
     }
 }
 
 impl<C: 'static> Requester for Outbox<C> {
     fn request<R: Request>(&mut self, request: R) -> RecordId {
-        self.push(
-            RecordName::request::<R>(),
-            request,
-            Bus::deliver_request::<R>,
-        )
+        let kind = Kind::Request(Some(verdict::<R>));
+        self.push(RecordName::request::<R>(), Payload::value(request), kind)
+    }
+}
+
+impl<C: 'static> Named for Outbox<C> {
+    fn emit_named(&mut self, name: &str, bytes: &[u8]) -> RecordId {
+        self.push(RecordName::parse(name), Payload::bytes(bytes), Kind::Event)
+    }
+
+    fn request_named(&mut self, name: &str, bytes: &[u8]) -> RecordId {
+        let kind = Kind::Request(None);
+        self.push(RecordName::parse(name), Payload::bytes(bytes), kind)
     }
 }
 

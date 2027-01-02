@@ -1,16 +1,21 @@
-use std::{any::TypeId, mem};
+use std::{any::TypeId, mem, sync::Arc};
 
 use rustc_hash::FxHashMap;
 
-use super::{BusObserver, Outbox, history::History};
+use super::{
+    BusObserver, Outbox,
+    history::History,
+    outbox::{Kind, Verdict, verdict},
+};
 use crate::{
     error::{DispatchError, RegisterError},
     interface::{
-        Dispatcher, Emitter, Observable, Reactors, Requester, Resolvers, Scheduler, Validators,
+        Codecs, Decode, Dispatcher, Emitter, Encode, Named, NamedListeners, Observable, Reactors,
+        Requester, Resolvers, Scheduler, Validators,
     },
     model::{
-        ChainLimits, Event, IntoVerdict, Limit, Priority, ReactorId, Record, RecordId, RecordName,
-        Rejected, Rejection, Request, Time, TimerId, Validated,
+        ChainLimits, Event, IntoVerdict, Limit, Payload, Priority, ReactorId, Record, RecordId,
+        RecordName, Rejection, Request, Time, TimerId, Value,
     },
 };
 
@@ -18,8 +23,62 @@ type Reaction<C> = Box<dyn FnMut(&Record, &C, &mut Outbox<C>)>;
 type Check<C> = Box<dyn FnMut(&Record, &C) -> Result<(), Rejection>>;
 type Resolution<C> = Box<dyn FnMut(&Record, &mut C, &mut Outbox<C>)>;
 
+/// What a listener reads from a record.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Value,
+    Bytes,
+}
+
+struct Listener<F> {
+    key: (Priority, ReactorId),
+    form: Form,
+    run: F,
+}
+
 /// Listeners of one kind, by record name, each list kept in running order.
-type Listeners<F> = FxHashMap<RecordName, Vec<((Priority, ReactorId), F)>>;
+type Listeners<F> = FxHashMap<RecordName, Vec<Listener<F>>>;
+
+type Encoder = Box<dyn Fn(&Record) -> Option<Result<Vec<u8>, String>>>;
+type Decoder = Box<dyn Fn(&[u8]) -> Result<Value, String>>;
+
+struct Codec {
+    /// Set for requests.
+    verdict: Option<Verdict>,
+    encode: Encoder,
+    decode: Decoder,
+}
+
+/// Which forms the listeners of a name need.
+#[derive(Default, Clone, Copy)]
+struct Needs {
+    value: bool,
+    bytes: bool,
+}
+
+impl Needs {
+    fn add(&mut self, form: Form) {
+        match form {
+            Form::Value => self.value = true,
+            Form::Bytes => self.bytes = true,
+        }
+    }
+
+    fn of<F>(listeners: &Listeners<F>, name: RecordName) -> Self {
+        let mut needs = Self::default();
+        for listener in listeners.get(&name).into_iter().flatten() {
+            needs.add(listener.form);
+        }
+        needs
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            value: self.value || other.value,
+            bytes: self.bytes || other.bytes,
+        }
+    }
+}
 
 /// How many records observers can fall behind by, unless changed.
 const HISTORY_CAPACITY: usize = 4096;
@@ -31,7 +90,8 @@ pub struct Bus<C> {
     validators: Listeners<Check<C>>,
     /// The type each name belongs to. The first to use a name keeps it.
     names: FxHashMap<RecordName, TypeId>,
-    resolvers: FxHashMap<RecordName, Resolution<C>>,
+    resolvers: FxHashMap<RecordName, (Form, Resolution<C>)>,
+    codecs: FxHashMap<RecordName, Codec>,
     limits: ChainLimits,
     history: History,
     /// Records delivered so far in each unfinished chain.
@@ -57,6 +117,7 @@ impl<C: 'static> Bus<C> {
             validators: FxHashMap::default(),
             names: FxHashMap::default(),
             resolvers: FxHashMap::default(),
+            codecs: FxHashMap::default(),
             limits,
             history: History::new(HISTORY_CAPACITY),
             chains: FxHashMap::default(),
@@ -71,55 +132,111 @@ impl<C: 'static> Bus<C> {
         self
     }
 
-    pub(super) fn deliver_event(
-        &mut self,
-        record: &Record,
-        context: &mut C,
-    ) -> Result<(), DispatchError> {
-        if let Some(reactors) = self.reactors.get_mut(&record.name()) {
-            for (_, react) in reactors {
-                react(record, context, &mut self.outbox);
+    /// Converts the payload into whatever forms are needed and missing.
+    fn prepare(&self, record: &mut Record, needs: Needs) -> Result<(), DispatchError> {
+        let name = record.name();
+        let decode = needs.value && record.payload().value.is_none();
+        let encode = needs.bytes && record.payload().bytes.is_none();
+        if !decode && !encode {
+            return Ok(());
+        }
+        let codec = self
+            .codecs
+            .get(&name)
+            .ok_or(DispatchError::NoCodec { name })?;
+        let failed = |message| DispatchError::Codec { name, message };
+
+        if decode {
+            let bytes = record.bytes().ok_or(DispatchError::NoCodec { name })?;
+            let value = (codec.decode)(bytes).map_err(failed)?;
+            record.payload_mut().value = Some(value);
+        }
+        if encode {
+            let bytes = (codec.encode)(record)
+                .ok_or(DispatchError::NoCodec { name })?
+                .map_err(failed)?;
+            record.payload_mut().bytes = Some(bytes.into());
+        }
+        Ok(())
+    }
+
+    /// Records the delivery, and makes the record the cause of what follows.
+    fn publish(&mut self, record: &Record) {
+        self.history.push(record);
+        self.outbox.current = Some(record.clone());
+    }
+
+    /// Observers get bytes for any type that has a codec.
+    fn observers_need(&self, name: RecordName) -> Needs {
+        Needs {
+            value: false,
+            bytes: self.history.observed() && self.codecs.contains_key(&name),
+        }
+    }
+
+    fn deliver_event(&mut self, mut record: Record, context: &mut C) -> Result<(), DispatchError> {
+        let name = record.name();
+        let needs = Needs::of(&self.reactors, name).and(self.observers_need(name));
+        self.prepare(&mut record, needs)?;
+        self.publish(&record);
+        if let Some(reactors) = self.reactors.get_mut(&name) {
+            for reactor in reactors {
+                (reactor.run)(&record, context, &mut self.outbox);
             }
         }
         Ok(())
     }
 
-    pub(super) fn deliver_request<R: Request>(
+    fn deliver_request(
         &mut self,
-        record: &Record,
+        mut record: Record,
+        verdict: Option<Verdict>,
         context: &mut C,
     ) -> Result<(), DispatchError> {
-        let kind = record.name();
-        let (Some(resolve), Some(request)) = (self.resolvers.get_mut(&kind), record.shared::<R>())
-        else {
-            return Err(DispatchError::Unresolved {
-                request: std::any::type_name::<R>(),
-            });
+        let name = record.name();
+        let Some((form, _)) = self.resolvers.get(&name) else {
+            return Err(DispatchError::Unresolved { request: name.kind });
         };
+        let verdict = verdict.or_else(|| self.codecs.get(&name)?.verdict);
+        let named = |kind| RecordName {
+            kind,
+            of: Some(name.kind),
+        };
+        let (validated, rejected) = (named("Validated"), named("Rejected"));
+        let outcomes =
+            Needs::of(&self.reactors, validated).and(Needs::of(&self.reactors, rejected));
 
-        let verdict = self
+        let mut needs = Needs::of(&self.validators, name)
+            .and(outcomes)
+            .and(self.observers_need(name));
+        needs.add(*form);
+        self.prepare(&mut record, needs)?;
+        self.publish(&record);
+
+        let outcome = self
             .validators
-            .get_mut(&kind)
+            .get_mut(&name)
             .into_iter()
             .flatten()
-            .try_for_each(|(_, check)| check(record, context));
+            .try_for_each(|validator| (validator.run)(&record, context));
+        let rejection = outcome.err();
+        let kind = if rejection.is_some() {
+            rejected
+        } else {
+            validated
+        };
+        // Queued before anything the resolver does.
+        let payload = Payload {
+            value: verdict.and_then(|build| build(record.id(), &record, rejection.as_ref())),
+            bytes: record.payload().bytes.clone(),
+            rejection: rejection.clone().map(Arc::new),
+        };
+        self.outbox.push(kind, payload, Kind::Event);
 
-        match verdict {
-            Ok(()) => {
-                // Queued before anything the resolver does.
-                self.outbox.emit(Validated {
-                    request_id: record.id(),
-                    request,
-                });
-                resolve(record, context, &mut self.outbox);
-            }
-            Err(rejection) => {
-                self.outbox.emit(Rejected {
-                    request_id: record.id(),
-                    request,
-                    rejection,
-                });
-            }
+        if rejection.is_none()
+            && let Some((_, resolve)) = self.resolvers.get_mut(&name)
+        {
+            resolve(&record, context, &mut self.outbox);
         }
         Ok(())
     }
@@ -163,17 +280,57 @@ impl<C: 'static> Bus<C> {
         id
     }
 
-    fn insert<F>(list: &mut Vec<((Priority, ReactorId), F)>, key: (Priority, ReactorId), f: F) {
-        let position = list.partition_point(|(other, _)| *other < key);
-        list.insert(position, (key, f));
+    fn listen<F>(
+        listeners: &mut Listeners<F>,
+        name: RecordName,
+        key: (Priority, ReactorId),
+        form: Form,
+        run: F,
+    ) {
+        let list = listeners.entry(name).or_default();
+        let position = list.partition_point(|other| other.key < key);
+        list.insert(position, Listener { key, form, run });
     }
 
     fn discard<F>(listeners: &mut Listeners<F>, reactor: ReactorId) -> bool {
         listeners.values_mut().any(|list| {
             let before = list.len();
-            list.retain(|((_, id), _)| *id != reactor);
+            list.retain(|listener| listener.key.1 != reactor);
             list.len() < before
         })
+    }
+
+    fn settle(
+        &mut self,
+        name: RecordName,
+        form: Form,
+        resolver: Resolution<C>,
+    ) -> Result<(), RegisterError> {
+        if self.resolvers.contains_key(&name) {
+            return Err(RegisterError::AlreadyResolved { request: name.kind });
+        }
+        self.resolvers.insert(name, (form, resolver));
+        Ok(())
+    }
+
+    fn add_codec<T: Send + Sync + 'static>(
+        &mut self,
+        name: RecordName,
+        verdict: Option<Verdict>,
+        encode: Encode<T>,
+        decode: Decode<T>,
+    ) -> Result<(), RegisterError> {
+        self.claim_for::<T>(name)?;
+        if self.codecs.contains_key(&name) {
+            return Err(RegisterError::HasCodec { name: name.kind });
+        }
+        let codec = Codec {
+            verdict,
+            encode: Box::new(move |record| record.downcast_ref::<T>().map(encode)),
+            decode: Box::new(move |bytes| decode(bytes).map(|value| Arc::new(value) as Value)),
+        };
+        self.codecs.insert(name, codec);
+        Ok(())
     }
 }
 
@@ -219,13 +376,12 @@ impl<C: 'static> Reactors for Bus<C> {
         let name = RecordName::event::<E>();
         self.claim_for::<E>(name)?;
         let id = self.next_reactor_id();
-        let react: Reaction<C> = Box::new(move |record, context, outbox| {
+        let run: Reaction<C> = Box::new(move |record, context, outbox| {
             if let Some(event) = record.downcast_ref::<E>() {
                 reactor(event, context, outbox);
             }
         });
-        let list = self.reactors.entry(name).or_default();
-        Self::insert(list, (priority, id), react);
+        Self::listen(&mut self.reactors, name, (priority, id), Form::Value, run);
         Ok(id)
     }
 
@@ -248,13 +404,12 @@ impl<C: 'static> Validators for Bus<C> {
         let name = RecordName::request::<R>();
         self.claim_for::<R>(name)?;
         let id = self.next_reactor_id();
-        let check: Check<C> = Box::new(move |record, context| {
+        let run: Check<C> = Box::new(move |record, context| {
             record
                 .downcast_ref::<R>()
                 .map_or(Ok(()), |request| validator(request, context).into_verdict())
         });
-        let list = self.validators.entry(name).or_default();
-        Self::insert(list, (priority, id), check);
+        Self::listen(&mut self.validators, name, (priority, id), Form::Value, run);
         Ok(id)
     }
 }
@@ -267,25 +422,96 @@ impl<C: 'static> Resolvers for Bus<C> {
     {
         let kind = RecordName::request::<R>();
         self.claim_for::<R>(kind)?;
-        if self.resolvers.contains_key(&kind) {
-            return Err(RegisterError::AlreadyResolved {
-                request: std::any::type_name::<R>(),
-            });
-        }
-        self.resolvers.insert(
-            kind,
-            Box::new(move |record, context, outbox| {
-                if let Some(request) = record.downcast_ref::<R>() {
-                    resolver(request, context, outbox);
-                }
-            }),
-        );
-        Ok(())
+        let run: Resolution<C> = Box::new(move |record, context, outbox| {
+            if let Some(request) = record.downcast_ref::<R>() {
+                resolver(request, context, outbox);
+            }
+        });
+        self.settle(kind, Form::Value, run)
     }
 
     fn remove_resolver<R: Request>(&mut self) -> bool {
         let name = RecordName::request::<R>();
         self.names.get(&name) == Some(&TypeId::of::<R>()) && self.resolvers.remove(&name).is_some()
+    }
+}
+
+impl<C: 'static> Named for Bus<C> {
+    fn emit_named(&mut self, name: &str, bytes: &[u8]) -> RecordId {
+        self.outbox.emit_named(name, bytes)
+    }
+
+    fn request_named(&mut self, name: &str, bytes: &[u8]) -> RecordId {
+        self.outbox.request_named(name, bytes)
+    }
+}
+
+impl<C: 'static> NamedListeners for Bus<C> {
+    fn react_named<F>(&mut self, name: &str, priority: Priority, mut reactor: F) -> ReactorId
+    where
+        F: FnMut(&Record, &[u8], &C, &mut Outbox<C>) + 'static,
+    {
+        let id = self.next_reactor_id();
+        let run: Reaction<C> = Box::new(move |record, context, outbox| {
+            if let Some(bytes) = record.bytes() {
+                reactor(record, bytes, context, outbox);
+            }
+        });
+        let name = RecordName::parse(name);
+        Self::listen(&mut self.reactors, name, (priority, id), Form::Bytes, run);
+        id
+    }
+
+    fn validate_named<V, F>(
+        &mut self,
+        name: &str,
+        priority: Priority,
+        mut validator: F,
+    ) -> ReactorId
+    where
+        V: IntoVerdict,
+        F: FnMut(&Record, &[u8], &C) -> V + 'static,
+    {
+        let id = self.next_reactor_id();
+        let run: Check<C> = Box::new(move |record, context| {
+            record.bytes().map_or(Ok(()), |bytes| {
+                validator(record, bytes, context).into_verdict()
+            })
+        });
+        let name = RecordName::parse(name);
+        Self::listen(&mut self.validators, name, (priority, id), Form::Bytes, run);
+        id
+    }
+
+    fn resolve_named<F>(&mut self, name: &str, mut resolver: F) -> Result<(), RegisterError>
+    where
+        F: FnMut(&Record, &[u8], &mut C, &mut Outbox<C>) + 'static,
+    {
+        let run: Resolution<C> = Box::new(move |record, context, outbox| {
+            if let Some(bytes) = record.bytes() {
+                resolver(record, bytes, context, outbox);
+            }
+        });
+        self.settle(RecordName::parse(name), Form::Bytes, run)
+    }
+}
+
+impl<C: 'static> Codecs for Bus<C> {
+    fn event_codec<E: Event>(
+        &mut self,
+        encode: Encode<E>,
+        decode: Decode<E>,
+    ) -> Result<(), RegisterError> {
+        self.add_codec(RecordName::event::<E>(), None, encode, decode)
+    }
+
+    fn request_codec<R: Request>(
+        &mut self,
+        encode: Encode<R>,
+        decode: Decode<R>,
+    ) -> Result<(), RegisterError> {
+        let name = RecordName::request::<R>();
+        self.add_codec(name, Some(verdict::<R>), encode, decode)
     }
 }
 
@@ -302,12 +528,15 @@ impl<C: 'static> Dispatcher for Bus<C> {
         while let Some(pending) = self.outbox.queue.pop_front() {
             self.check_limits(&pending.record)?;
             let name = pending.record.name();
-            if !self.claim(name, pending.record.payload_type()) {
+            if let Some(kind) = pending.record.value_type()
+                && !self.claim(name, kind)
+            {
                 return Err(DispatchError::NameTaken { name });
             }
-            self.history.push(&pending.record);
-            self.outbox.current = Some(pending.record.clone());
-            let result = (pending.deliver)(self, &pending.record, context);
+            let result = match pending.kind {
+                Kind::Event => self.deliver_event(pending.record, context),
+                Kind::Request(verdict) => self.deliver_request(pending.record, verdict, context),
+            };
             self.outbox.current = None;
             result?;
         }

@@ -16,6 +16,7 @@ pub use id::{ReactorId, RecordId, TimerId};
 pub use limits::{ChainLimits, Limit};
 pub use name::RecordName;
 pub use record::Record;
+pub(crate) use record::{Payload, Value};
 pub use request::Request;
 pub use time::{Priority, Time};
 pub use verdict::{IntoVerdict, Rejected, Rejection, Validated};

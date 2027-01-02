@@ -46,9 +46,14 @@ impl History {
         }
     }
 
+    /// Whether any observer is still around.
+    pub(super) fn observed(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     pub(super) fn push(&mut self, record: &Record) {
         // With no observers there is nobody to keep records for.
-        let observed = Arc::strong_count(&self.0) > 1;
+        let observed = self.observed();
         let mut state = lock(&self.0);
         if !observed {
             state.dropped = state.end();

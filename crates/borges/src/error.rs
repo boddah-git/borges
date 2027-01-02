@@ -4,6 +4,10 @@ use crate::model::{Limit, RecordId, RecordName};
 
 #[derive(Debug, Error)]
 pub enum DispatchError {
+    #[error("{name} has to be converted, and has no codec for it")]
+    NoCodec { name: RecordName },
+    #[error("could not convert {name}: {message}")]
+    Codec { name: RecordName, message: String },
     #[error("two types are both named {name}")]
     NameTaken { name: RecordName },
     #[error("the chain started by {root:?} exceeded its {limit:?} limit")]
@@ -14,6 +18,8 @@ pub enum DispatchError {
 
 #[derive(Debug, Error)]
 pub enum RegisterError {
+    #[error("{name} already has a codec")]
+    HasCodec { name: &'static str },
     #[error("another type is already named {name}")]
     NameTaken { name: RecordName },
     #[error("the request {request} already has a resolver")]
